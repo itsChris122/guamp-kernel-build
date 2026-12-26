@@ -51,6 +51,10 @@ on:
         description: Build the host Turnip and record the plugin's replay header (needed by build-adreno-metal-plugin.py)
         type: boolean
         default: true
+      with_hakios:
+        description: Cross-build Mesa 25.0.7 (libair.a + ir3) + kits/HakiosMetal (A610) and link opt-in nmb-hakios backend (guamp-hmetal=1) into NativeAdrenoMetal
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -228,6 +232,11 @@ jobs:
             echo "bison=$(jq -r .bison.sha256 $pins | cut -c1-16)"
             echo "venv=$(shasum -a 256 scripts/requirements-adreno-compiler.txt | cut -c1-16)"
             echo "m2v=$(cat scripts/data/gpu-metal-vulkan-inputs.json drivers/AdrenoMetal/bridge/patches/* | shasum -a 256 | cut -c1-16)"
+            if [ -d device/kits/HakiosMetal/air ]; then
+              echo "hakios_mesa=$(cat device/kits/HakiosMetal/air/*.patch device/kits/HakiosMetal/air/*.c device/kits/HakiosMetal/air/*.h device/kits/HakiosMetal/air/meson.build | shasum -a 256 | cut -c1-16)"
+            else
+              echo "hakios_mesa=none"
+            fi
           } >> "$GITHUB_OUTPUT"
 
       - name: Restore the patched Mesa source
@@ -276,6 +285,24 @@ jobs:
           restore-keys: |
             m2v-${{ env.CACHE_HOST }}${{ inputs.xcode }}-${{ steps.keys.outputs.m2v }}-
             m2v-${{ env.CACHE_HOST }}${{ inputs.xcode }}-
+
+      - name: Restore the HakiosMetal Mesa 25.0.7 source
+        if: inputs.with_hakios
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .cache/mesa-hakios-src
+          key: mesa-hakios-src-25.0.7-${{ steps.keys.outputs.hakios_mesa }}
+
+      - name: Restore the HakiosMetal Mesa 25.0.7 iOS build directory
+        if: inputs.with_hakios
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            build/mesa-hakios-ios
+            build/mesa-hakios-ios.cross
+          key: mesa-hakios-ios-${{ inputs.xcode }}-${{ steps.keys.outputs.hakios_mesa }}
+          restore-keys: |
+            mesa-hakios-ios-${{ inputs.xcode }}-
 
       - name: Prepare the pinned inputs
         env:
@@ -357,8 +384,58 @@ jobs:
           # build-adreno-metal-plugin.py does not build (it builds the iOS bridge after the check).
           python3 scripts/build-adreno-metal-bridge.py --target host
 
+      - name: Build HakiosMetal (A610 + Mesa 25.0.7 AIR/ir3) for iOS
+        if: inputs.with_hakios
+        run: bash ci/.github/scripts/build-hakios-metal-ios.sh
+
+      - name: Wire nmb-hakios backend into build-adreno-metal-plugin.py
+        if: inputs.with_hakios
+        run: |
+          python3 - <<'PY'
+          import pathlib
+          p = pathlib.Path('scripts/build-adreno-metal-plugin.py')
+          s = p.read_text()
+          old_pm4 = "pm4 = OUT / 'AdrenoPM4.o'\nsubprocess.run([*base, '-std=c11', '-c', ROOT / 'kits/AdrenoPM4/AdrenoPM4.c', '-o', pm4], check=True)"
+          new_pm4 = (
+              old_pm4 + "\n"
+              "hm_rt = OUT / 'NativeMetalHakiosRuntime.o'\n"
+              "subprocess.run([*(['xcrun', 'clang++'] + base[2:]), '-std=c++17', '-DNMB_WITH_HAKIOS_RUNTIME=1', "
+              "'-I', ROOT / 'drivers/AdrenoMetal/bridge', '-I', ROOT / 'device/kits/HakiosMetal/include', "
+              "'-c', ROOT / 'drivers/AdrenoMetal/bridge/NativeMetalHakiosRuntime.cpp', '-o', hm_rt], check=True)"
+          )
+          assert s.count(old_pm4) == 1, 'AdrenoPM4.o block not found'
+          s = s.replace(old_pm4, new_pm4, 1)
+
+          old_link = (
+              "                '-I', ROOT / 'drivers/Adreno740', '-I', ROOT / 'kits/AdrenoPM4', '-I', VULKAN_INCLUDE, '-I', ROOT / 'build/turnip-smoke',\n"
+              "                '-x', 'objective-c++', ROOT / 'drivers/AdrenoMetal/NativeAdrenoMetalPlugin.mm',\n"
+              "                ROOT / 'drivers/AdrenoMetal/NativeBridgeMetalFrontend.mm', '-x', 'none', pm4, BRIDGE,"
+          )
+          new_link = (
+              "                '-DNMB_WITH_HAKIOS_RUNTIME=1', '-I', ROOT / 'device/kits/HakiosMetal/include',\n"
+              "                '-I', ROOT / 'drivers/Adreno740', '-I', ROOT / 'kits/AdrenoPM4', '-I', VULKAN_INCLUDE, '-I', ROOT / 'build/turnip-smoke',\n"
+              "                '-x', 'objective-c++', ROOT / 'drivers/AdrenoMetal/NativeAdrenoMetalPlugin.mm',\n"
+              "                ROOT / 'drivers/AdrenoMetal/NativeBridgeMetalFrontend.mm', '-x', 'none', pm4, BRIDGE,\n"
+              "                hm_rt, ROOT / 'build/hakios-metal/libhakios-metal.a', ROOT / 'build/hakios-metal/libair_ir3.a', '-lz', '-lm',"
+          )
+          assert s.count(old_link) == 1, 'plugin link block not found'
+          s = s.replace(old_link, new_link, 1)
+          p.write_text(s)
+          print('build-adreno-metal-plugin.py wired for nmb-hakios')
+          PY
+
       - name: Build the Metal plugin and adrenoprobed
         run: python3 scripts/build-adreno-metal-plugin.py
+
+      - name: Verify NativeAdrenoMetal hakios linkage and libraries
+        if: inputs.with_hakios
+        run: |
+          exe=build/adreno-metal-plugin/NativeAdrenoMetal.bundle/NativeAdrenoMetal
+          ls -lh "$exe"
+          otool -L "$exe"
+          nm -gU build/adreno-metal-plugin/NativeMetalHakiosRuntime.o | grep -q 'nmb_hakios_runtime_ops'
+          nm -gU build/hakios-metal/libhakios-metal.a | grep -q 'hakios_metal_open'
+          echo "PASS: nmb-hakios symbols verified in NativeAdrenoMetal build" 
 
       - name: Stage the guamp output
         run: |
@@ -379,6 +456,7 @@ jobs:
             git submodule status drivers/Adreno740 drivers/AdrenoMetal kits/AdrenoPM4 kits/ArmSmmu4K
             if compgen -G "device/patches/adreno-metal/*.patch" > /dev/null; then shasum -a 256 device/patches/adreno-metal/*.patch; fi
             if compgen -G "device/patches/mesa-turnip/*.patch" > /dev/null; then shasum -a 256 device/patches/mesa-turnip/*.patch; fi
+            if [ -f build/hakios-metal/libhakios-metal.a ]; then shasum -a 256 build/hakios-metal/libhakios-metal.a build/hakios-metal/libair_ir3.a; fi
             xcodebuild -version | sed -n 1p
           } > "$out/provenance.txt"
           (cd "$out" && find . -type f -print0 | sort -z | xargs -0 shasum -a 256) > "$RUNNER_TEMP/guamp-gpu.sha256"
