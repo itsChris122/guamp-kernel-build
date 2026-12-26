@@ -433,8 +433,11 @@ jobs:
           exe=build/adreno-metal-plugin/NativeAdrenoMetal.bundle/NativeAdrenoMetal
           ls -lh "$exe"
           otool -L "$exe"
-          nm -gU build/adreno-metal-plugin/NativeMetalHakiosRuntime.o | grep -q 'nmb_hakios_runtime_ops'
-          nm -gU build/hakios-metal/libhakios-metal.a | grep -q 'hakios_metal_open'
+          nm -gU build/adreno-metal-plugin/NativeMetalHakiosRuntime.o > "$RUNNER_TEMP/nm-rt.txt"
+          grep -q 'nmb_hakios_runtime_ops' "$RUNNER_TEMP/nm-rt.txt"
+          nm -gU build/hakios-metal/libhakios-metal.a > "$RUNNER_TEMP/nm-hm.txt"
+          grep -q 'hakios_metal_open' "$RUNNER_TEMP/nm-hm.txt"
+          rm -f "$RUNNER_TEMP/nm-rt.txt" "$RUNNER_TEMP/nm-hm.txt"
           echo "PASS: nmb-hakios symbols verified in NativeAdrenoMetal build" 
 
       - name: Stage the guamp output
