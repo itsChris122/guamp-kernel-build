@@ -156,15 +156,15 @@ echo "PASS: libair_ir3.a ($(stat -f %z "$OUT/libair_ir3.a") bytes)"
 # 3. Compile HakiosMetal (A610 + NativeAdreno + Mesa compiler) into libhakios-metal.a
 CACHE_BUILD=$(cat "$HM"/src/compiler.cpp "$HM"/include/hakios-metal/a6xx.hpp "$OUT/libair_ir3.a" | shasum -a 256 | cut -c1-24)
 python3 - "$HM" "$MESA_SRC" "$MESA_BUILD" "$OUT" "$CXX_IOS" "$SDK" "$CACHE_BUILD" <<'PY'
-import pathlib, re, shlex, subprocess, sys
+import json, pathlib, shlex, subprocess, sys
 hm, mesa_src, mesa_build, out, cxx, sdk, cache_build = [pathlib.Path(x) if i < 4 else x for i, x in enumerate(sys.argv[1:])]
 
-ninja = (mesa_build / 'build.ninja').read_text()
-m = re.search(r'^build src/freedreno/ir3/libfreedreno_ir3\.a\.p/ir3\.c\.o:.*?\n(?:  .*\n)*?  ARGS = ([^\n]+)', ninja, re.M)
-assert m, 'ir3.c.o ARGS not found in mesa-hakios-ios/build.ninja'
-mesa_defs = [tok for tok in shlex.split(m.group(1)) if tok.startswith('-D')]
+cc_db = json.loads((mesa_build / 'compile_commands.json').read_text())
+entry = next((e for e in cc_db if e.get('output', '').endswith('ir3.c.o') or e.get('file', '').endswith('/ir3.c')), None)
+assert entry is not None, 'ir3.c entry not found in compile_commands.json'
+mesa_defs = [tok for tok in shlex.split(entry['command']) if tok.startswith('-D')]
 assert mesa_defs, 'empty mesa_defs'
-print('extracted iOS Mesa -D flags:', len(mesa_defs))
+print('extracted iOS Mesa -D flags from compile_commands.json:', len(mesa_defs))
 
 mesa_inc = [
     '-isystem', str(mesa_src / 'src'),
