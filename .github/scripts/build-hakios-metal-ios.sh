@@ -16,7 +16,7 @@ OUT="$ROOT/build/hakios-metal"
 export PATH="$ROOT/.cache/mesa-tools/bin:$ROOT/.cache/mesa-venv/bin:$PATH"
 
 # 1. Prepare patched Mesa 25.0.7 source (skipped if restored from cache with matching patch hash)
-PATCH_HASH=$(cat "$HM"/air/*.patch "$HM"/air/*.c "$HM"/air/*.h "$HM"/air/meson.build | shasum -a 256 | awk '{print $1}')
+PATCH_HASH=$(cat "$0" "$HM"/air/*.patch "$HM"/air/*.c "$HM"/air/*.h "$HM"/air/meson.build | shasum -a 256 | awk '{print $1}')
 if [ ! -d "$MESA_SRC" ] || [ "$(cat "$ROOT/.cache/mesa-hakios-src/.patch-hash" 2>/dev/null || true)" != "$PATCH_HASH" ]; then
   rm -rf "$ROOT/.cache/mesa-hakios-src" "$MESA_BUILD"
   mkdir -p "$ROOT/.cache/mesa-hakios-src"
@@ -33,6 +33,18 @@ if [ ! -d "$MESA_SRC" ] || [ "$(cat "$ROOT/.cache/mesa-hakios-src/.patch-hash" 2
   rm -rf "$MESA_SRC/src/compiler/air"
   mkdir -p "$MESA_SRC/src/compiler/air"
   cp "$HM"/air/*.c "$HM"/air/*.h "$HM"/air/meson.build "$MESA_SRC/src/compiler/air/"
+  python3 - "$MESA_SRC/src/freedreno/ir3/ir3_disk_cache.c" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+t = p.read_text()
+old = "   if (ir3_shader_debug & IR3_DBG_NOCACHE)\n      return;\n"
+end = "   compiler->disk_cache = disk_cache_create(renderer, timestamp, driver_flags);\n}"
+assert t.count(old) == 1 and t.count(end) == 1, 'ir3_disk_cache_init anchors not found'
+t = t.replace(old, old + "\n#ifdef __APPLE__\n   (void)compiler;\n   return;\n#else\n", 1)
+t = t.replace(end, "   compiler->disk_cache = disk_cache_create(renderer, timestamp, driver_flags);\n#endif\n}", 1)
+p.write_text(t)
+print('hakios-mesa patch: ir3_disk_cache.c __APPLE__ #else/#endif guard')
+PY
   echo "$PATCH_HASH" > "$ROOT/.cache/mesa-hakios-src/.patch-hash"
 fi
 

@@ -233,7 +233,7 @@ jobs:
             echo "venv=$(shasum -a 256 scripts/requirements-adreno-compiler.txt | cut -c1-16)"
             echo "m2v=$(cat scripts/data/gpu-metal-vulkan-inputs.json drivers/AdrenoMetal/bridge/patches/* | shasum -a 256 | cut -c1-16)"
             if [ -d device/kits/HakiosMetal/air ]; then
-              echo "hakios_mesa=$(cat device/kits/HakiosMetal/air/*.patch device/kits/HakiosMetal/air/*.c device/kits/HakiosMetal/air/*.h device/kits/HakiosMetal/air/meson.build | shasum -a 256 | cut -c1-16)"
+              echo "hakios_mesa=$(cat ci/.github/scripts/build-hakios-metal-ios.sh device/kits/HakiosMetal/air/*.patch device/kits/HakiosMetal/air/*.c device/kits/HakiosMetal/air/*.h device/kits/HakiosMetal/air/meson.build | shasum -a 256 | cut -c1-16)"
             else
               echo "hakios_mesa=none"
             fi
@@ -312,6 +312,10 @@ jobs:
         run: bash ci/.github/scripts/prepare-gpu-inputs.sh
 
       # The device Mesa/Turnip patches are now in the source (applied by prepare-gpu-inputs.sh, or from the cache): check and list.
+      - name: Build HakiosMetal (A610 + Mesa 25.0.7 AIR/ir3) for iOS
+        if: inputs.with_hakios
+        run: bash ci/.github/scripts/build-hakios-metal-ios.sh
+
       - name: Check the device Mesa/Turnip patches
         run: |
           if ! compgen -G "device/patches/mesa-turnip/*.patch" > /dev/null; then echo "no device mesa-turnip patches"; exit 0; fi
@@ -383,10 +387,6 @@ jobs:
           # check-priming-cache-host.py (inside the plugin build's replay check) links build/adreno-metal-bridge/host/, which
           # build-adreno-metal-plugin.py does not build (it builds the iOS bridge after the check).
           python3 scripts/build-adreno-metal-bridge.py --target host
-
-      - name: Build HakiosMetal (A610 + Mesa 25.0.7 AIR/ir3) for iOS
-        if: inputs.with_hakios
-        run: bash ci/.github/scripts/build-hakios-metal-ios.sh
 
       - name: Wire nmb-hakios backend into build-adreno-metal-plugin.py
         if: inputs.with_hakios
